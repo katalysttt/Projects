@@ -1,0 +1,214 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Auth (NextAuth) ----------
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+
+  accounts Account[]
+  sessions Session[]
+
+  memberships WorkspaceMember[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ---------- Core product ----------
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  plan      Plan     @default(FREE)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members      WorkspaceMember[]
+  integrations Integration[]
+  tasks        Task[]
+  workflows    Workflow[]
+}
+
+enum Plan {
+  FREE
+  STARTER
+  PRO
+}
+
+model WorkspaceMember {
+  id          String        @id @default(cuid())
+  workspaceId String
+  userId      String
+  role        WorkspaceRole @default(MEMBER)
+  createdAt   DateTime      @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+}
+
+enum IntegrationProvider {
+  SLACK
+  ASANA
+  GOOGLE_DRIVE
+}
+
+model Integration {
+  id          String              @id @default(cuid())
+  workspaceId String
+  provider    IntegrationProvider
+
+  // Encrypted at rest (see src/lib/crypto.ts). Never store raw tokens.
+  accessTokenEnc  String  @db.Text
+  refreshTokenEnc String? @db.Text
+  expiresAt       DateTime?
+
+  // Provider-specific identifiers, e.g. Slack team id, Asana workspace gid,
+  // Google account email — used to route API calls.
+  externalId   String?
+  externalMeta Json?
+
+  connectedByUserId String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  tasks     Task[]
+
+  @@unique([workspaceId, provider])
+}
+
+enum TaskStatus {
+  OPEN
+  IN_PROGRESS
+  DONE
+}
+
+model Task {
+  id          String     @id @default(cuid())
+  workspaceId String
+  integrationId String?
+  provider    IntegrationProvider
+  externalId  String? // id of the task/message in the source system
+  title       String
+  url         String?
+  status      TaskStatus @default(OPEN)
+  assignee    String?
+  dueAt       DateTime?
+  lastFollowUpAt DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  integration Integration? @relation(fields: [integrationId], references: [id], onDelete: SetNull)
+  followUps   FollowUp[]
+
+  @@unique([workspaceId, provider, externalId])
+  @@index([workspaceId, status, dueAt])
+}
+
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+}
+
+model Workflow {
+  id          String         @id @default(cuid())
+  workspaceId String
+  name        String
+  description String?
+  status      WorkflowStatus @default(DRAFT)
+
+  // Structured definition produced by the AI builder:
+  // { trigger: {...}, steps: [{ type, config }, ...] }
+  definition Json
+
+  generatedByAi Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  workspace Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  runs      WorkflowRun[]
+}
+
+enum WorkflowRunStatus {
+  SUCCESS
+  FAILED
+}
+
+model WorkflowRun {
+  id         String            @id @default(cuid())
+  workflowId String
+  status     WorkflowRunStatus
+  summary    String?
+  ranAt      DateTime          @default(now())
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+}
+
+model FollowUp {
+  id        String   @id @default(cuid())
+  taskId    String
+  channel   String // e.g. "slack"
+  message   String
+  sentAt    DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
