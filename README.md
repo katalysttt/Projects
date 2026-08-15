@@ -18,7 +18,7 @@ below). No functionality is faked.
 - **Next.js 16** (App Router, TypeScript, Turbopack) + **Tailwind CSS v4**
 - **Postgres** via **Prisma**
 - **NextAuth v5** (credentials login, JWT sessions)
-- **Claude (Anthropic API)** for AI workflow generation
+- **Gemini AI** for AI workflow generation
 - Real OAuth clients for **Slack**, **Asana**, and **Google Drive**
 
 ## Getting started
