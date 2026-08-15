@@ -68,7 +68,7 @@ Sample of current tasks (JSON): ${JSON.stringify(context.taskSample).slice(0, 40
 ${context.userPrompt ? `\nThe team specifically asked for: ${context.userPrompt}` : ""}`;
 
   const response = await client.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash",
     contents: userPrompt,
     config: {
       systemInstruction: systemPrompt,
