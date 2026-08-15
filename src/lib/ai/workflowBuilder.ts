@@ -1,8 +1,9 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 
 // Structured shape stored in Workflow.definition. Keep in sync with the
-// tool schema below and with src/lib/workflow-engine.ts, which interprets it.
+// response-format instructions below and with src/lib/workflow-engine.ts,
+// which interprets it.
 export const workflowDefinitionSchema = z.object({
   name: z.string(),
   description: z.string(),
@@ -29,56 +30,28 @@ interface WorkflowContext {
   userPrompt?: string;
 }
 
-const WORKFLOW_TOOL: Anthropic.Tool = {
-  name: "propose_workflow",
-  description: "Propose a single automated workflow for the team based on their connected tools and task patterns.",
-  input_schema: {
-    type: "object",
-    properties: {
-      name: { type: "string", description: "Short, human-friendly workflow name" },
-      description: { type: "string", description: "One sentence explaining what this workflow does and why" },
-      trigger: {
-        type: "object",
-        properties: {
-          type: { type: "string", enum: ["task_overdue", "task_created", "schedule"] },
-          config: {
-            type: "object",
-            description:
-              "Trigger-specific settings, e.g. { \"hoursOverdue\": 24 } for task_overdue or { \"cron\": \"0 9 * * 1-5\" } for schedule",
-          },
-        },
-        required: ["type", "config"],
-      },
-      steps: {
-        type: "array",
-        minItems: 1,
-        items: {
-          type: "object",
-          properties: {
-            type: { type: "string", enum: ["slack_message", "reassign_task", "create_task", "notify_channel"] },
-            config: {
-              type: "object",
-              description:
-                "Step-specific settings, e.g. { \"messageTemplate\": \"...\" } for slack_message",
-            },
-          },
-          required: ["type", "config"],
-        },
-      },
-    },
-    required: ["name", "description", "trigger", "steps"],
-  },
-};
-
 function getClient() {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error(
-      "ANTHROPIC_API_KEY is not set. Get a key at https://console.anthropic.com/ and add it to your environment."
+      "GEMINI_API_KEY is not set. Get a free key at https://aistudio.google.com/apikey and add it to your environment."
     );
   }
-  return new Anthropic({ apiKey });
+  return new GoogleGenAI({ apiKey });
 }
+
+// Gemini's structured-output schema mode doesn't handle the free-form
+// "config" objects well (they vary per trigger/step type), so instead of
+// fighting that we ask for plain JSON via responseMimeType and validate the
+// result with the same Zod schema used everywhere else.
+const RESPONSE_FORMAT_INSTRUCTIONS = `Respond with ONLY a single JSON object (no markdown fences, no commentary) matching exactly this shape:
+{
+  "name": string,
+  "description": string,
+  "trigger": { "type": "task_overdue" | "task_created" | "schedule", "config": object },
+  "steps": [ { "type": "slack_message" | "reassign_task" | "create_task" | "notify_channel", "config": object } ]
+}
+"steps" must have at least one item. "config" objects hold trigger/step-specific settings, e.g. { "hoursOverdue": 24 } for a task_overdue trigger, or { "channel": "#general", "messageTemplate": "..." } for a slack_message step.`;
 
 export async function generateWorkflow(context: WorkflowContext): Promise<WorkflowDefinition> {
   const client = getClient();
@@ -86,28 +59,34 @@ export async function generateWorkflow(context: WorkflowContext): Promise<Workfl
   const systemPrompt = `You are the AI workflow builder inside Alliance, a workflow automation product for remote teams.
 Given a workspace's connected tools and a sample of its current tasks, propose ONE concrete, useful automation.
 Prefer workflows that chase overdue work, keep assignments balanced, or reduce manual status chasing.
-Only reference providers that are actually connected. Call the propose_workflow tool exactly once with your answer.`;
+Only reference providers that are actually connected.
+${RESPONSE_FORMAT_INSTRUCTIONS}`;
 
   const userPrompt = `Workspace: ${context.workspaceName}
 Connected tools: ${context.connectedProviders.join(", ") || "none yet"}
 Sample of current tasks (JSON): ${JSON.stringify(context.taskSample).slice(0, 4000)}
 ${context.userPrompt ? `\nThe team specifically asked for: ${context.userPrompt}` : ""}`;
 
-  const response = await client.messages.create({
-    model: "claude-sonnet-5",
-    max_tokens: 1024,
-    system: systemPrompt,
-    messages: [{ role: "user", content: userPrompt }],
-    tools: [WORKFLOW_TOOL],
-    tool_choice: { type: "tool", name: "propose_workflow" },
+  const response = await client.models.generateContent({
+    model: "gemini-2.5-flash",
+    contents: userPrompt,
+    config: {
+      systemInstruction: systemPrompt,
+      responseMimeType: "application/json",
+    },
   });
 
-  const toolUse = response.content.find(
-    (block): block is Anthropic.ToolUseBlock => block.type === "tool_use"
-  );
-  if (!toolUse) {
-    throw new Error("Claude did not return a structured workflow proposal.");
+  const text = response.text;
+  if (!text) {
+    throw new Error("Gemini did not return a workflow proposal.");
   }
 
-  return workflowDefinitionSchema.parse(toolUse.input);
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(text);
+  } catch {
+    throw new Error("Gemini returned invalid JSON for the workflow proposal.");
+  }
+
+  return workflowDefinitionSchema.parse(parsedJson);
 }
